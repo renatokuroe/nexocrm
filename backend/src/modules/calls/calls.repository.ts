@@ -1,4 +1,4 @@
-import type { CallStatus, Prisma } from "@prisma/client";
+import type { CallProvider, CallStatus, Prisma } from "@prisma/client";
 import { prisma } from "../../prisma/client";
 
 export class CallsRepository {
@@ -22,7 +22,11 @@ export class CallsRepository {
         return prisma.call.findUnique({ where: { id } });
     }
 
-    async create(data: { userId: string; clientId: string; dealId?: string | null; phone: string }) {
+    async findByIdInTenant(id: string, tenantId: string) {
+        return prisma.call.findFirst({ where: { id, client: { user: { tenantId } } } });
+    }
+
+    async create(data: { userId: string; clientId: string; dealId?: string | null; phone: string; provider: CallProvider }) {
         return prisma.call.create({ data });
     }
 

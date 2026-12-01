@@ -289,7 +289,7 @@ export function AdminView() {
                         onChange={(e) => setEditForm((prev) => ({ ...prev, password: e.target.value }))}
                     />
                     <label className="block space-y-1 text-sm font-semibold text-slate-600">
-                        Ramal da API4Com (para ligar pelo CRM)
+                        Ramal da 3C Plus (para ligar pelo CRM e associar as chamadas a este usuário)
                         <Input
                             placeholder="Ex.: 1001"
                             value={editForm.phoneExtension}

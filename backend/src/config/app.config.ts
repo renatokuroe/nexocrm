@@ -31,6 +31,17 @@ export const config = {
         webhookSecret: process.env.API4COM_WEBHOOK_SECRET || "",
     },
 
+    // ── 3C Plus (click-to-call and call sync; replaces API4Com when set) ──
+    threecplus: {
+        apiUrl: process.env.THREECPLUS_API_URL || "https://app.3c.plus/api/v1",
+        // Manager (or service) token; sent as ?api_token=
+        token: process.env.THREECPLUS_API_TOKEN || "",
+        // Minutes between call syncs; 0 disables the sync
+        syncIntervalMinutes: parseInt(process.env.THREECPLUS_SYNC_MINUTES || "2", 10),
+        // How far back each sync reads calls (3C Plus allows at most 31 days); raise once to backfill
+        syncLookbackHours: Math.min(744, parseInt(process.env.THREECPLUS_SYNC_LOOKBACK_HOURS || "3", 10) || 3),
+    },
+
     // ── Database ──────────────────────────────────────────────────────────
     databaseUrl: process.env.DATABASE_URL || "",
 } as const;

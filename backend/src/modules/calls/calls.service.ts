@@ -1,5 +1,6 @@
 import { BadRequestError, NotFoundError } from "../../utils/errors";
 import { startApi4comCall } from "./api4com.client";
+import { fetchThreecplusRecording, isThreecplusEnabled, startThreecplusCall } from "./threecplus.client";
 import { CallsRepository, type CallStatus } from "./calls.repository";
 
 // Subset of the API4Com "channel-hangup" webhook we rely on
@@ -42,9 +43,10 @@ export class CallsService {
     async start(userId: string, tenantId: string, body: { clientId?: string; dealId?: string | null }) {
         if (!body.clientId) throw new BadRequestError("Cliente não informado.");
 
+        const useThreecplus = isThreecplusEnabled();
         const extension = await this.repository.findUserExtension(userId);
         if (!extension) {
-            throw new BadRequestError("Seu usuário não tem ramal da API4Com. Peça ao administrador para cadastrar em Admin > Usuários.");
+            throw new BadRequestError(`Seu usuário não tem ramal da ${useThreecplus ? "3C Plus" : "API4Com"}. Peça ao administrador para cadastrar em Admin > Usuários.`);
         }
 
         const client = await this.repository.findClient(body.clientId, tenantId);
@@ -54,9 +56,15 @@ export class CallsService {
         if (!phone) throw new BadRequestError("O cliente não tem um telefone válido (DDD + número).");
 
         const dealId = body.dealId && (await this.repository.findDeal(body.dealId, tenantId)) ? body.dealId : null;
-        const call = await this.repository.create({ userId, clientId: client.id, dealId, phone });
+        const call = await this.repository.create({ userId, clientId: client.id, dealId, phone, provider: useThreecplus ? "THREECPLUS" : "API4COM" });
 
         try {
+            if (useThreecplus) {
+                // Status, duration, recording and qualification arrive later through threecplus.sync.ts
+                await startThreecplusCall({ extension, phone });
+                return call;
+            }
+
             const api4comId = await startApi4comCall({
                 extension,
                 called: phone,
@@ -71,6 +79,13 @@ export class CallsService {
             });
             throw error;
         }
+    }
+
+    /** Recording of a 3C Plus call, downloaded with the server token (never exposed to the browser). */
+    async getRecording(callId: string, tenantId: string) {
+        const call = await this.repository.findByIdInTenant(callId, tenantId);
+        if (!call || call.provider !== "THREECPLUS" || !call.recordUrl) throw new NotFoundError("Gravação não encontrada.");
+        return fetchThreecplusRecording(call.recordUrl);
     }
 
     async listByClient(clientId: string | undefined, tenantId: string) {

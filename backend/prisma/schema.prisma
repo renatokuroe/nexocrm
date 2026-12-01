@@ -35,7 +35,7 @@ model User {
   password  String   // bcrypt hashed
   role      UserRole @default(USER)
   tenantId  String
-  phoneExtension String? // API4Com extension used as the caller for click-to-call
+  phoneExtension String? // 3C Plus extension: click-to-call caller and link from 3C Plus agents to users
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -372,8 +372,13 @@ model CadenceEnrollment {
 }
 
 // ─────────────────────────────────────────────
-// CALL MODEL - Phone calls placed through API4Com
+// CALL MODEL - Phone calls placed through API4Com (legacy) or 3C Plus
 // ─────────────────────────────────────────────
+enum CallProvider {
+  API4COM
+  THREECPLUS
+}
+
 enum CallStatus {
   DIALING
   ANSWERED
@@ -384,8 +389,14 @@ enum CallStatus {
 
 model Call {
   id          String     @id @default(cuid())
+  provider    CallProvider @default(API4COM)
   api4comId   String?    @unique
+  externalId  String?    @unique // 3C Plus call id, filled by the call sync
   phone       String     // Number dialed, e.g. +5511999998888
+  agentName   String?    // 3C Plus agent who talked to the lead
+  campaign    String?    // 3C Plus campaign name
+  mode        String?    // 3C Plus call mode (dialer, manual...)
+  qualification String?  // 3C Plus qualification chosen by the agent
   status      CallStatus @default(DIALING)
   duration    Int?       // Seconds
   hangupCause String?

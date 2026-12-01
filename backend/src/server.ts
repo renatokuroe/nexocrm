@@ -5,6 +5,7 @@ import "dotenv/config";
 import app from "./app";
 import { config } from "./config/app.config";
 import { prisma } from "./prisma/client";
+import { startThreecplusCallSync } from "./modules/calls/threecplus.sync";
 
 async function bootstrap() {
     try {
@@ -17,6 +18,8 @@ async function bootstrap() {
             console.log(`🚀 V4 NK & Co. CRM API running at http://localhost:${config.port}`);
             console.log(`📚 Environment: ${config.nodeEnv}`);
         });
+
+        startThreecplusCallSync();
 
         // Graceful shutdown on termination signals
         const shutdown = async () => {

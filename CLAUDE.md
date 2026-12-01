@@ -18,7 +18,7 @@ Dados de acesso ao servidor e o passo a passo exato de deploy ficam em `CLAUDE.l
 | Backend (`backend/`) | Node 20, Express 4, TypeScript (compila para `dist/`), Prisma 5, JWT (`jsonwebtoken`), bcryptjs |
 | Banco | MySQL no AWS RDS (`nexocrm`), migrações Prisma em `backend/prisma/migrations` |
 | Infra | EC2 Ubuntu com Docker Compose (`docker-compose.prod.yml`): containers `nexocrm-backend` (3001), `nexocrm-frontend` (3000) e `nexocrm-caddy` (HTTPS; `/api/*` → backend, resto → frontend) |
-| Integração | n8n em https://n8n.aria.social.br (cadastro automático de leads, ver abaixo); API4Com para ligações (ver abaixo) |
+| Integração | n8n em https://n8n.aria.social.br (cadastro automático de leads, ver abaixo); 3C Plus para ligações (API4Com como legado, ver abaixo) |
 
 Não há testes automatizados nem ESLint configurado (`next lint` abre um assistente interativo). A validação é o TypeScript.
 
@@ -46,16 +46,21 @@ Não há testes automatizados nem ESLint configurado (`next lint` abre um assist
 - Editar o workflow pela ferramenta do n8n só salva um rascunho: é preciso publicar para a versão ativa mudar.
 - Qualquer campo novo enviado pelo n8n precisa existir no backend antes: o cadastro repassa o corpo para o Prisma, e um campo desconhecido gera erro.
 
-### Ligações (API4Com)
+### Ligações (3C Plus)
+- Desde 01/12/2026 a 3C Plus (conta `nkmarketing.3c.plus`, empresa NK Assessoria de Marketing) substitui a API4Com. Basta `THREECPLUS_API_TOKEN` estar preenchido no servidor; vazio, o botão volta a usar a API4Com (código mantido em `api4com.client.ts`).
 - Botão "Ligar" (ícone de telefone) na lista de clientes, nos cards do pipeline e nas ações do dia do tipo Ligação. Componentes `CallButton` e `CallHistory` em `frontend/src/components/ui/`; backend em `backend/src/modules/calls/`.
-- Fluxo: `POST /api/calls` → `POST https://api.api4com.com/api/v1/calls` com `caller` = `extension` = ramal do usuário. A API4Com toca primeiro o ramal do vendedor; quando ele atende, liga para o lead. O telefone do cliente é convertido para `+55DDDNÚMERO` (`toE164BrazilPhone`).
-- Cada usuário precisa do ramal em `users.phoneExtension`, cadastrado em Admin > Usuários > editar. Sem ramal, a API responde 400 com a orientação.
-- Um único token da API4Com para o servidor todo (`API4COM_API_TOKEN`, sem "Bearer"). Serve para uma empresa só; se outra empresa do CRM usar ligações, o token terá de passar a ser por empresa.
-- Fim da chamada: a API4Com envia o webhook `channel-hangup` para `/api/calls/webhook?secret=<API4COM_WEBHOOK_SECRET>`, identificado por `metadata.callId`. A rota é pública e protegida só pelo segredo. O webhook é registrado uma vez por `configureApi4comWebhook` (comando em `api4com.client.ts`), com o gateway `nexocrm`; ligações sem esse gateway (feitas fora do CRM) não chegam aqui.
-- O webhook pode chegar mais de uma vez por ligação (perna do ramal e perna do lead): mantemos o melhor status, a maior duração e a gravação. A regra de status (`statusFromHangup`) foi escrita pela documentação, sem ter visto um webhook real; confira na primeira ligação.
-- Erros da API4Com viram 502, nunca 401 (o frontend desloga em qualquer 401).
+- O token é um **token de serviço com papel de gestor**, um só para o servidor todo, enviado como `?api_token=`. Serve só para a empresa NK; se outra empresa do CRM usar ligações, o token terá de passar a ser por empresa.
+- Click-to-call: `POST /api/calls` → `POST https://app.3c.plus/api/v1/click2call` com `extension` = ramal do usuário e `phone` = `55DDDNÚMERO`. **O agente precisa estar logado numa campanha da 3C Plus e livre**, senão a 3C Plus responde 422 (vira 400 com a mensagem dela). O plano permite só 1 agente logado por vez (`max_agents_login: 1`).
+- Não usamos webhook. `threecplus.sync.ts` roda a cada 2 min (`THREECPLUS_SYNC_MINUTES`) no backend: lê `GET /calls` das últimas 3 horas (`THREECPLUS_SYNC_LOOKBACK_HOURS`, até 744; aumentar uma vez importa ligações antigas), ignora tentativas do discador sem agente (não atendeu, caixa postal, falha) e importa as novas (`calls.externalId` = id da 3C Plus), inclusive as das campanhas do discador. Decidido em 01/12/2026: o webhook da 3C Plus só se configura no painel, não é assinado e se desliga sozinho após 50 falhas.
+- Ligação → usuário: pelo ramal do agente (`GET /agents/status`) igual a `users.phoneExtension` (Admin > Usuários). Agente sem usuário com aquele ramal = ligação ignorada (aparece um aviso no log). Ligação → cliente: pelo telefone, comparando DDD + últimos 8 dígitos (`phoneMatchKey`, aceita com ou sem o nono dígito); se vários clientes têm o mesmo número, fica o mais recente. Um click-to-call do CRM é casado com o registro da 3C Plus pelo usuário + telefone em até 15 min; sem registro após 30 min vira "Falhou".
+- Qualificação → etapa da negociação em `call-qualification-rules.ts` (combinado com o usuário): Sem contato / Ligação caiu → Tentativa de conexão; Em negociação WhatsApp → Conexão estabelecida; Agendamento / Retorno → Reunião agendada; Venda feita por telefone → Reunião realizada. As demais só ficam registradas. A negociação só anda para a frente. **Depende dos nomes** das qualificações (lista "Padrão" da 3C Plus) e das etapas.
+- Gravações da 3C Plus só abrem com o token, e ao contrário do resto da API exigem o cabeçalho `Authorization: Bearer <token>` (com `?api_token=` respondem 401). O frontend baixa por `GET /api/calls/:id/recording`, que repassa o áudio; o token nunca vai para o navegador.
+- Erros da 3C Plus viram 502 (ou 400 no 422), nunca 401 (o frontend desloga em qualquer 401).
 - O histórico de ligações é da empresa toda e aparece nos modais de editar cliente e de dados do cliente no pipeline.
 
+### Ligações (API4Com, legado)
+- Usada até 01/12/2026. Fluxo: `POST https://api.api4com.com/api/v1/calls` com `caller` = `extension` = ramal; a API4Com toca o ramal do vendedor e depois liga para o lead. Token único `API4COM_API_TOKEN` (sem "Bearer").
+- Fim da chamada pelo webhook `channel-hangup` em `/api/calls/webhook?secret=<API4COM_WEBHOOK_SECRET>` (rota pública, identificada por `metadata.callId`, gateway `nexocrm`), registrado por `configureApi4comWebhook`. A rota continua no ar para as ligações antigas.
 ### Pipeline
 - Etapas (por empresa, em ordem): Prospecção → Tentativa de conexão → Conexão estabelecida → Reunião agendada → No Show → Reunião realizada (funil de SDR, desde 27/09/2026).
 - Em `backend/src/modules/reports/dashboard-insight-rules.ts`: `wonStageName = "Reunião realizada"` (base de receita, conversão, ticket médio, LTV e receita por mês) e `closedStageNames = ["Reunião realizada", "No Show"]` (fora de "Negociações Ativas" e dos alertas). **As regras dependem do nome das etapas**: renomear etapa exige ajustar esse arquivo.

@@ -1,4 +1,4 @@
-// File: /Volumes/External/Projects/www/nexo/frontend/src/app/(dashboard)/dashboard/page.tsx
+// File: /Users/timo/Web Projects/nexocrm/frontend/src/app/(dashboard)/dashboard/page.tsx
 import * as entry from '../../../../../src/app/(dashboard)/dashboard/page.js'
 import type { ResolvingMetadata, ResolvingViewport } from 'next/dist/lib/metadata/types/metadata-interface.js'
 

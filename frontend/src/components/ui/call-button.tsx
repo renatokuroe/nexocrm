@@ -13,7 +13,7 @@ interface CallButtonProps {
     className?: string;
 }
 
-// Click-to-call through API4Com: the user's extension rings first, then the lead is dialed.
+// Click-to-call through 3C Plus: dials the lead for the user's extension (the user must be logged in to a 3C Plus campaign and idle).
 export function CallButton({ clientId, phone, dealId, className }: CallButtonProps) {
     const queryClient = useQueryClient();
     const [ringing, setRinging] = useState(false);
@@ -54,7 +54,7 @@ export function CallButton({ clientId, phone, dealId, className }: CallButtonPro
                 ringing && "animate-pulse bg-sky-50",
                 className
             )}
-            title={ringing ? "Atenda o seu ramal para falar com o lead" : "Ligar pela API4Com"}
+            title={ringing ? "Ligação enviada para a 3C Plus" : "Ligar pela 3C Plus (fique logado e livre numa campanha)"}
             aria-label="Ligar para o cliente"
             disabled={startCall.isPending}
             onClick={(e) => {

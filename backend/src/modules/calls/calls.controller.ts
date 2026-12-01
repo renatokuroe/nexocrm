@@ -1,4 +1,6 @@
 import { timingSafeEqual } from "crypto";
+import { Readable } from "stream";
+import type { ReadableStream as WebReadableStream } from "stream/web";
 import { Request, Response, NextFunction } from "express";
 import { config } from "../../config/app.config";
 import { sendSuccess } from "../../utils/response";
@@ -24,6 +26,18 @@ export class CallsController {
     start = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
         try {
             sendSuccess(res, await this.service.start(req.user!.id, req.user!.tenantId, req.body), "Call started", 201);
+        } catch (error) { next(error); }
+    };
+
+    // Streams a 3C Plus recording so the browser never needs the 3C Plus token
+    recording = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+        try {
+            const upstream = await this.service.getRecording(req.params.id, req.user!.tenantId);
+            res.setHeader("Content-Type", upstream.headers.get("content-type") || "audio/mpeg");
+            const length = upstream.headers.get("content-length");
+            if (length) res.setHeader("Content-Length", length);
+            res.setHeader("Cache-Control", "private, max-age=3600");
+            Readable.fromWeb(upstream.body as unknown as WebReadableStream).on("error", next).pipe(res);
         } catch (error) { next(error); }
     };
 
