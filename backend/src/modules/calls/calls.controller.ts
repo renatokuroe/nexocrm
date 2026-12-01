@@ -29,6 +29,26 @@ export class CallsController {
         } catch (error) { next(error); }
     };
 
+    softphone = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+        try { sendSuccess(res, await this.service.getSoftphone(req.user!.id)); } catch (error) { next(error); }
+    };
+
+    agentState = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+        try { sendSuccess(res, await this.service.getAgentState(req.user!.id)); } catch (error) { next(error); }
+    };
+
+    hangup = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+        try { sendSuccess(res, await this.service.hangup(req.user!.id), "Call hung up"); } catch (error) { next(error); }
+    };
+
+    qualifications = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+        try { sendSuccess(res, await this.service.getQualifications()); } catch (error) { next(error); }
+    };
+
+    qualify = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+        try { sendSuccess(res, await this.service.qualify(req.user!.id, req.user!.tenantId, req.body ?? {}), "Call qualified"); } catch (error) { next(error); }
+    };
+
     // Streams a 3C Plus recording so the browser never needs the 3C Plus token
     recording = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
         try {

@@ -394,6 +394,7 @@ model Call {
   provider    CallProvider @default(API4COM)
   api4comId   String?    @unique
   externalId  String?    @unique // 3C Plus call id, filled by the call sync
+  threecplusCallId String? // 3C Plus live call id from click-to-call (used to hang up and qualify)
   phone       String     // Number dialed, e.g. +5511999998888
   agentName   String?    // 3C Plus agent who talked to the lead
   campaign    String?    // 3C Plus campaign name
@@ -417,5 +418,6 @@ model Call {
 
   @@index([clientId])
   @@index([userId])
+  @@index([userId, createdAt])
   @@map("calls")
 }

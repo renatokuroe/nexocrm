@@ -40,6 +40,15 @@ export const config = {
         syncIntervalMinutes: parseInt(process.env.THREECPLUS_SYNC_MINUTES || "2", 10),
         // How far back each sync reads calls (3C Plus allows at most 31 days); raise once to backfill
         syncLookbackHours: Math.min(744, parseInt(process.env.THREECPLUS_SYNC_LOOKBACK_HOURS || "3", 10) || 3),
+        // Company subdomain (nkmarketing.3c.plus): agent API base and embedded softphone
+        domain: process.env.THREECPLUS_DOMAIN || "",
+        // Service token with role "Agente": acts for any agent through the X-Agent-Id header.
+        // With it (and a campaign), "Ligar" logs the agent in by itself and the CRM embeds the softphone.
+        agentToken: process.env.THREECPLUS_AGENT_TOKEN || "",
+        // Campaign (allows manual calls) the CRM logs agents into before dialing
+        manualCampaignId: parseInt(process.env.THREECPLUS_MANUAL_CAMPAIGN_ID || "0", 10) || 0,
+        // Agents the CRM logged in are logged out after this many idle minutes (frees the single license)
+        idleLogoutMinutes: parseInt(process.env.THREECPLUS_IDLE_LOGOUT_MINUTES || "15", 10) || 15,
     },
 
     // ── Database ──────────────────────────────────────────────────────────

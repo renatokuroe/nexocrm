@@ -37,6 +37,19 @@ export class CallsRepository {
         return prisma.call.findUnique({ where: { id } });
     }
 
+    /** Latest click-to-call of the user still without a qualification (the one the softphone panel acts on). */
+    async findPendingThreecplusCall(userId: string, since: Date) {
+        return prisma.call.findFirst({
+            where: { userId, provider: "THREECPLUS", threecplusCallId: { not: null }, qualification: null, createdAt: { gte: since } },
+            orderBy: { createdAt: "desc" },
+            include: { client: { select: { name: true } } },
+        });
+    }
+
+    async findUserThreecplusCall(id: string, userId: string) {
+        return prisma.call.findFirst({ where: { id, userId, provider: "THREECPLUS" } });
+    }
+
     async findByIdInTenant(id: string, tenantId: string) {
         return prisma.call.findFirst({ where: { id, client: { user: { tenantId } } } });
     }

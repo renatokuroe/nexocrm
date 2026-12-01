@@ -13,7 +13,7 @@ interface CallButtonProps {
     className?: string;
 }
 
-// Click-to-call through 3C Plus: dials the lead for the user's extension (the user must be logged in to a 3C Plus campaign and idle).
+// Click-to-call through 3C Plus: the backend logs the agent into the CRM campaign if needed and dials; the voice goes through the embedded softphone.
 export function CallButton({ clientId, phone, dealId, className }: CallButtonProps) {
     const queryClient = useQueryClient();
     const [ringing, setRinging] = useState(false);
@@ -34,6 +34,7 @@ export function CallButton({ clientId, phone, dealId, className }: CallButtonPro
             queryClient.invalidateQueries({ queryKey: ["calls", clientId] });
             // Starting a call moves the deal out of "Prospecção" (backend callStartStageRule)
             queryClient.invalidateQueries({ queryKey: ["pipeline-board"] });
+            queryClient.invalidateQueries({ queryKey: ["agent-state"] });
         },
         onError: (error: any) => {
             window.alert(error?.response?.data?.message || "Não foi possível iniciar a ligação.");
@@ -53,10 +54,10 @@ export function CallButton({ clientId, phone, dealId, className }: CallButtonPro
             type="button"
             className={cn(
                 "inline-flex rounded-lg p-2 text-sky-600 transition hover:bg-sky-50 hover:text-sky-700 disabled:opacity-50",
-                ringing && "animate-pulse bg-sky-50",
+                (ringing || startCall.isPending) && "animate-pulse bg-sky-50",
                 className
             )}
-            title={ringing ? "Ligação enviada para a 3C Plus" : "Ligar pela 3C Plus (fique logado e livre numa campanha)"}
+            title={startCall.isPending ? "Conectando seu ramal..." : ringing ? "Ligação enviada para a 3C Plus" : "Ligar pela 3C Plus"}
             aria-label="Ligar para o cliente"
             disabled={startCall.isPending}
             onClick={(e) => {

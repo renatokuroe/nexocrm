@@ -75,18 +75,25 @@ async function request<T>(method: string, path: string, options: { params?: Reco
     return (text ? JSON.parse(text) : {}) as T;
 }
 
+/** GET with the manager token (used by threecplus.agent.ts for campaign data). */
+export function threecplusManagerGet<T>(path: string, params?: Record<string, string | number>) {
+    return request<T>("GET", path, { params });
+}
+
 /**
  * Click-to-call: 3C Plus dials the phone for the agent with this extension.
  * The agent must be logged in to a campaign in 3C Plus and idle, otherwise 3C Plus answers 422.
+ * Returns the 3C Plus call id (the one hangup and qualify use). With `agentChecked`, the caller already
+ * made sure the agent is ready (threecplus.agent.ts ensureAgentReady).
  */
-export async function startThreecplusCall(params: { extension: string; phone: string }) {
+export async function startThreecplusCall(params: { extension: string; phone: string; agentChecked?: boolean }): Promise<string | null> {
     const extension = Number(params.extension.replace(/\D/g, ""));
     const phone = Number(params.phone.replace(/\D/g, ""));
     if (!extension) throw new BadRequestError("O ramal cadastrado no seu usuário não é um número válido.");
 
     // 3C Plus only answers "A ligação falhou. Verifique se o agente está logado corretamente",
     // so check the agent first to tell the user what is actually wrong.
-    const online = await listThreecplusOnlineAgents().catch(() => null);
+    const online = params.agentChecked ? null : await listThreecplusOnlineAgents(0).catch(() => null);
     if (online && !online.some((agent) => agent.extension_number === extension)) {
         const others = online.map((agent) => agent.name).filter(Boolean);
         throw new BadRequestError(
@@ -104,9 +111,10 @@ export async function startThreecplusCall(params: { extension: string; phone: st
         }
         throw error;
     }
-    // The response shape is undocumented; log it so the call id can be used later if useful
+    // Response seen on 2026-12-01: { call: { id, number, sid }, agent: { name, telephony_id } }
     console.log("3C Plus click2call response:", JSON.stringify(result).slice(0, 500));
-    return result;
+    const callId = (result as { call?: { id?: unknown } })?.call?.id;
+    return typeof callId === "string" ? callId : null;
 }
 
 /** Calls whose date falls between start and end ("Y-m-d H:i:s", company time zone, at most 31 days apart). */
@@ -122,10 +130,22 @@ export async function listThreecplusCalls(startDate: string, endDate: string): P
     return calls;
 }
 
-/** Agents currently logged in to a campaign. */
-export async function listThreecplusOnlineAgents() {
-    const result = await request<{ data?: { id: number; name: string; extension_number: number; logged_campaign: number | null }[] }>("GET", "/agents/online");
-    return result.data ?? [];
+export interface ThreecplusOnlineAgent {
+    id: number;
+    name: string;
+    extension_number: number;
+    status: number;
+    logged_campaign: number | null;
+}
+
+let onlineCache: { at: number; agents: ThreecplusOnlineAgent[] } | null = null;
+
+/** Agents currently logged in to a campaign; cached for `maxAgeMs` (the softphone polls this every few seconds). */
+export async function listThreecplusOnlineAgents(maxAgeMs = 2000): Promise<ThreecplusOnlineAgent[]> {
+    if (onlineCache && Date.now() - onlineCache.at < maxAgeMs) return onlineCache.agents;
+    const result = await request<{ data?: ThreecplusOnlineAgent[] }>("GET", "/agents/online");
+    onlineCache = { at: Date.now(), agents: result.data ?? [] };
+    return onlineCache.agents;
 }
 
 /** Map of 3C Plus agent id → extension number. */

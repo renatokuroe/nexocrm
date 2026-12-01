@@ -1,8 +1,24 @@
-import { BadRequestError, NotFoundError } from "../../utils/errors";
+import { AppError, BadRequestError, NotFoundError } from "../../utils/errors";
 import { startApi4comCall } from "./api4com.client";
 import { fetchThreecplusRecording, isThreecplusEnabled, startThreecplusCall } from "./threecplus.client";
 import { CallsRepository, type CallStatus } from "./calls.repository";
+import { toE164BrazilPhone } from "./phone";
+
+export { toE164BrazilPhone };
 import { callStartStageRule } from "./call-qualification-rules";
+import {
+    agentHangup,
+    agentIdForExtension,
+    agentLogout,
+    agentPhase,
+    agentQualifyManualCall,
+    campaignQualifications,
+    ensureAgentReady,
+    isAgentAutomationEnabled,
+    onlineAgent,
+    softphoneUrl,
+} from "./threecplus.agent";
+import { applyQualification } from "./threecplus.sync";
 
 // Subset of the API4Com "channel-hangup" webhook we rely on
 export interface Api4comHangupEvent {
@@ -17,18 +33,6 @@ export interface Api4comHangupEvent {
 
 const statusRank: Record<CallStatus, number> = { DIALING: 0, FAILED: 1, NOT_ANSWERED: 2, BUSY: 2, ANSWERED: 3 };
 
-/**
- * Converts a stored Brazilian phone into E.164 (+55DDDNUMBER).
- * Accepts numbers with or without country code, trunk zero or formatting.
- */
-export function toE164BrazilPhone(raw: string | null | undefined): string | null {
-    let digits = (raw || "").replace(/\D/g, "").replace(/^0+/, "");
-    if (digits.startsWith("55") && (digits.length === 12 || digits.length === 13)) {
-        digits = digits.slice(2);
-    }
-    if (digits.length !== 10 && digits.length !== 11) return null;
-    return `+55${digits}`;
-}
 
 function statusFromHangup(event: Api4comHangupEvent, duration: number): CallStatus {
     const cause = (event.hangupCause || "").toUpperCase();
@@ -61,8 +65,17 @@ export class CallsService {
 
         try {
             if (useThreecplus) {
+                // With agent automation the CRM logs the agent into the campaign first (embedded softphone required)
+                let agentChecked = false;
+                if (isAgentAutomationEnabled()) {
+                    const agentId = await agentIdForExtension(extension);
+                    if (!agentId) throw new BadRequestError(`O ramal ${extension} não existe na 3C Plus. Confira o ramal em Admin > Usuários.`);
+                    await ensureAgentReady(agentId, extension);
+                    agentChecked = true;
+                }
                 // Status, duration, recording and qualification arrive later through threecplus.sync.ts
-                await startThreecplusCall({ extension, phone });
+                const threecplusCallId = await startThreecplusCall({ extension, phone, agentChecked });
+                if (threecplusCallId) await this.repository.update(call.id, { threecplusCallId });
             } else {
                 const api4comId = await startApi4comCall({
                     extension,
@@ -98,6 +111,90 @@ export class CallsService {
         }
         const linkedDealId = deal?.id ?? dealId;
         return this.repository.update(callId, linkedDealId ? { deal: { connect: { id: linkedDealId } } } : {});
+    }
+
+    // ── Embedded softphone and agent state (3C Plus agent automation) ──────
+
+    private async agentForUser(userId: string) {
+        if (!isAgentAutomationEnabled()) return null;
+        const extension = await this.repository.findUserExtension(userId);
+        if (!extension) return null;
+        const agentId = await agentIdForExtension(extension);
+        return agentId ? { agentId, extension } : null;
+    }
+
+    /** Softphone URL for the current user, or why there is none. */
+    async getSoftphone(userId: string) {
+        if (!isAgentAutomationEnabled()) return { enabled: false as const, reason: "not_configured" };
+        const extension = await this.repository.findUserExtension(userId);
+        if (!extension) return { enabled: false as const, reason: "no_extension" };
+        const agentId = await agentIdForExtension(extension);
+        if (!agentId) return { enabled: false as const, reason: "unknown_extension", extension };
+        return { enabled: true as const, extension, url: softphoneUrl(agentId) };
+    }
+
+    /** What the softphone panel shows: agent phase in 3C Plus and the call waiting for a qualification. */
+    async getAgentState(userId: string) {
+        const agent = await this.agentForUser(userId);
+        if (!agent) return { enabled: false };
+        const online = await onlineAgent(agent.agentId);
+        const pending = await this.repository.findPendingThreecplusCall(userId, new Date(Date.now() - 2 * 3600 * 1000));
+        return {
+            enabled: true,
+            extension: agent.extension,
+            phase: agentPhase(online?.status),
+            status: online?.status ?? 0,
+            campaignId: online?.logged_campaign ?? null,
+            pendingCall: pending
+                ? { id: pending.id, clientName: pending.client.name, phone: pending.phone, createdAt: pending.createdAt }
+                : null,
+        };
+    }
+
+    async hangup(userId: string) {
+        const agent = await this.agentForUser(userId);
+        if (!agent) throw new BadRequestError("Telefone da 3C Plus não configurado para o seu usuário.");
+        const pending = await this.repository.findPendingThreecplusCall(userId, new Date(Date.now() - 2 * 3600 * 1000));
+        if (!pending?.threecplusCallId) throw new BadRequestError("Nenhuma ligação em andamento.");
+        try {
+            await agentHangup(agent.agentId, pending.threecplusCallId);
+        } catch (error) {
+            // 3C Plus answers 404 once the call is over (and possibly when the click-to-call id is not the one it expects)
+            if (error instanceof AppError && error.statusCode === 404) throw new BadRequestError("A ligação já foi encerrada.");
+            throw error;
+        }
+        return { ok: true };
+    }
+
+    async getQualifications() {
+        if (!isAgentAutomationEnabled()) return [];
+        return campaignQualifications();
+    }
+
+    /** Qualifies the call in 3C Plus (ends the after-call state) and applies the stage rule right away. */
+    async qualify(userId: string, tenantId: string, body: { callId?: string; qualificationId?: number; note?: string }) {
+        const agent = await this.agentForUser(userId);
+        if (!agent) throw new BadRequestError("Telefone da 3C Plus não configurado para o seu usuário.");
+        if (!body.callId || !body.qualificationId) throw new BadRequestError("Escolha uma qualificação.");
+
+        const call = await this.repository.findUserThreecplusCall(body.callId, userId);
+        if (!call?.threecplusCallId) throw new NotFoundError("Ligação não encontrada.");
+
+        const qualification = (await campaignQualifications()).find((item) => item.id === Number(body.qualificationId));
+        if (!qualification) throw new BadRequestError("Qualificação inválida.");
+
+        try {
+            await agentQualifyManualCall(agent.agentId, call.threecplusCallId, qualification.id, (body.note || "").slice(0, 500));
+        } catch (error) {
+            // Not confirmed yet that the click-to-call id is the one /qualify expects. If 3C Plus refuses it, keep the
+            // qualification in the CRM and log the agent out to clear the after-call state; "Ligar" logs them back in.
+            if (!(error instanceof AppError) || ![400, 404].includes(error.statusCode)) throw error;
+            console.warn(`3C Plus refused qualifying call ${call.threecplusCallId}; logging agent ${agent.agentId} out instead:`, error.message);
+            await agentLogout(agent.agentId).catch(() => undefined);
+        }
+        const saved = await this.repository.update(call.id, { qualification: qualification.name });
+        await applyQualification(saved, tenantId, qualification.name);
+        return saved;
     }
 
     /** Recording of a 3C Plus call, downloaded with the server token (never exposed to the browser). */

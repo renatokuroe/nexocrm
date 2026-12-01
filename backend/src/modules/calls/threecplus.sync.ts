@@ -7,8 +7,9 @@ import type { CallStatus } from "@prisma/client";
 import { config } from "../../config/app.config";
 import { prisma } from "../../prisma/client";
 import { stageForQualification } from "./call-qualification-rules";
-import { toE164BrazilPhone } from "./calls.service";
-import { isThreecplusEnabled, listThreecplusAgentExtensions, listThreecplusCalls, type ThreecplusCall } from "./threecplus.client";
+import { toE164BrazilPhone } from "./phone";
+import { isThreecplusEnabled, listThreecplusAgentExtensions, listThreecplusCalls, listThreecplusOnlineAgents, type ThreecplusCall } from "./threecplus.client";
+import { AgentStatus, agentLogout, crmLoginAt, isAgentAutomationEnabled } from "./threecplus.agent";
 
 // A click-to-call matches the 3C Plus record of the same user and phone within this window
 const MATCH_WINDOW_MS = 15 * 60 * 1000;
@@ -53,7 +54,7 @@ function statusOf(call: ThreecplusCall, talked: number): CallStatus {
 }
 
 /** Moves the call's deal forward to the stage mapped to its qualification, if any. */
-async function applyQualification(call: { id: string; clientId: string; dealId: string | null }, tenantId: string, qualification: string | null) {
+export async function applyQualification(call: { id: string; clientId: string; dealId: string | null }, tenantId: string, qualification: string | null) {
     const stageName = stageForQualification(qualification);
     if (!stageName) return;
 
@@ -88,6 +89,39 @@ async function loadClientIndex(tenantId: string): Promise<ClientIndex> {
         index.set(key, [...(index.get(key) ?? []), client.id]);
     }
     return index;
+}
+
+/**
+ * Logs out agents that sit idle in the CRM campaign (manual mode, no call) for too long, freeing the single
+ * 3C Plus agent license. Agents in other campaigns (e.g. the dialer) are never touched.
+ */
+async function logoutIdleCrmAgents() {
+    if (!isAgentAutomationEnabled()) return;
+    const idleMs = config.threecplus.idleLogoutMinutes * 60 * 1000;
+    const online = await listThreecplusOnlineAgents(0);
+    const agentExtensions = await listThreecplusAgentExtensions();
+
+    for (const agent of online) {
+        if (agent.logged_campaign !== config.threecplus.manualCampaignId || agent.status !== AgentStatus.ON_MANUAL_CALL) continue;
+        const extension = agentExtensions.get(agent.id);
+        const users = extension ? await prisma.user.findMany({ where: { phoneExtension: extension }, select: { id: true } }) : [];
+        const lastCall = users.length
+            ? await prisma.call.findFirst({ where: { userId: { in: users.map((user) => user.id) } }, orderBy: { createdAt: "desc" }, select: { createdAt: true } })
+            : null;
+        const lastActivity = Math.max(lastCall?.createdAt.getTime() ?? 0, crmLoginAt.get(agent.id) ?? 0);
+        // Unknown activity (e.g. logged in by hand or before a restart): start counting from now
+        if (!lastActivity) {
+            crmLoginAt.set(agent.id, Date.now());
+            continue;
+        }
+        if (Date.now() - lastActivity < idleMs) continue;
+        try {
+            await agentLogout(agent.id);
+            console.log(`3C Plus: agent ${agent.name} logged out after ${config.threecplus.idleLogoutMinutes} idle minutes`);
+        } catch (error) {
+            console.error(`3C Plus: failed to log out idle agent ${agent.id}:`, error instanceof Error ? error.message : error);
+        }
+    }
 }
 
 let running = false;
@@ -192,6 +226,8 @@ export async function syncThreecplusCalls() {
             where: { provider: "THREECPLUS", status: "DIALING", createdAt: { lt: new Date(now.getTime() - PENDING_TIMEOUT_MS) } },
             data: { status: "FAILED", hangupCause: "Sem registro da ligação na 3C Plus", endedAt: now },
         });
+
+        await logoutIdleCrmAgents();
     } catch (error) {
         console.error("3C Plus sync failed:", error instanceof Error ? error.message : error);
     } finally {
