@@ -100,6 +100,7 @@ model Client {
   @@index([userId])
   @@index([status])
   @@index([placeId])
+  @@index([category]) // Pipeline category filter
   @@map("clients")
 }
 

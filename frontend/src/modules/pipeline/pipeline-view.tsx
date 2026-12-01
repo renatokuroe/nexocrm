@@ -13,6 +13,7 @@ import { ClientPicker, PickedClient } from "@/components/ui/client-picker";
 import { CallButton } from "@/components/ui/call-button";
 import { CallHistory } from "@/components/ui/call-history";
 import { Client } from "@/types/domain";
+import { CategoryFilter, type CategoryOption } from "@/components/ui/category-filter";
 
 interface DealLabelLink {
     labelId: string;
@@ -132,10 +133,23 @@ export function PipelineView() {
         labels: [] as DealLabelDraft[],
     });
 
-    const boardQuery = useQuery({
-        queryKey: BOARD_QUERY_KEY,
+    // Client category filter ("" = all); part of the board query key so each filter has its own cache
+    const [category, setCategory] = useState("");
+    const boardKey = [...BOARD_QUERY_KEY, category];
+
+    const categoriesQuery = useQuery({
+        queryKey: ["pipeline-categories"],
         queryFn: async () => {
-            const response = await api.get("/pipeline/board");
+            const response = await api.get("/pipeline/categories");
+            return response.data.data as CategoryOption[];
+        },
+    });
+
+    const boardQuery = useQuery({
+        queryKey: boardKey,
+        placeholderData: (previous) => previous,
+        queryFn: async () => {
+            const response = await api.get("/pipeline/board", { params: category ? { category } : {} });
             return response.data.data as BoardStage[];
         },
     });
@@ -201,12 +215,12 @@ export function PipelineView() {
         },
         onMutate: async ({ dealId, stageId }) => {
             await queryClient.cancelQueries({ queryKey: BOARD_QUERY_KEY });
-            const previous = queryClient.getQueryData<BoardStage[]>(BOARD_QUERY_KEY);
-            if (previous) queryClient.setQueryData(BOARD_QUERY_KEY, moveDealInBoard(previous, dealId, stageId));
+            const previous = queryClient.getQueryData<BoardStage[]>(boardKey);
+            if (previous) queryClient.setQueryData(boardKey, moveDealInBoard(previous, dealId, stageId));
             return { previous };
         },
         onError: (error: any, _variables, context) => {
-            if (context?.previous) queryClient.setQueryData(BOARD_QUERY_KEY, context.previous);
+            if (context?.previous) queryClient.setQueryData(boardKey, context.previous);
             window.alert(error?.response?.data?.message || "Não foi possível mover a negociação.");
         },
     });
@@ -217,10 +231,10 @@ export function PipelineView() {
         setLoadingStageId(stage.id);
         try {
             const response = await api.get(`/pipeline/stages/${stage.id}/deals`, {
-                params: { offset: stage.deals.length, limit: STAGE_PAGE_SIZE },
+                params: { offset: stage.deals.length, limit: STAGE_PAGE_SIZE, ...(category ? { category } : {}) },
             });
             const page = (response.data?.data ?? []) as BoardDeal[];
-            queryClient.setQueryData<BoardStage[]>(BOARD_QUERY_KEY, (board) =>
+            queryClient.setQueryData<BoardStage[]>(boardKey, (board) =>
                 board?.map((item) => {
                     if (item.id !== stage.id) return item;
                     const known = new Set(item.deals.map((deal) => deal.id));
@@ -447,6 +461,11 @@ export function PipelineView() {
                 title="Pipeline de Vendas"
                 subtitle="Acompanhe o progresso das suas negociações em tempo real."
             />
+
+            <div className="mb-4 flex flex-wrap items-center gap-3">
+                <CategoryFilter value={category} options={categoriesQuery.data ?? []} onChange={setCategory} />
+                {boardQuery.isFetching && !boardQuery.isLoading ? <span className="text-sm text-slate-400">Atualizando...</span> : null}
+            </div>
 
             <div className="flex items-start gap-4">
                 <div className="min-h-0 min-w-0 flex-1 overflow-hidden">

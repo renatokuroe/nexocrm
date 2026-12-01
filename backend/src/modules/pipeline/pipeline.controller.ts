@@ -8,11 +8,15 @@ export class PipelineController {
     private service = new PipelineService();
 
     getBoard = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-        try { sendSuccess(res, await this.service.getBoard(req.user!.tenantId)); } catch (e) { next(e); }
+        try { sendSuccess(res, await this.service.getBoard(req.user!.tenantId, req.query.category)); } catch (e) { next(e); }
+    };
+
+    getCategories = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+        try { sendSuccess(res, await this.service.getCategories(req.user!.tenantId)); } catch (e) { next(e); }
     };
 
     getStageDeals = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-        try { sendSuccess(res, await this.service.getStageDeals(req.params.id, req.user!.tenantId, req.query.offset, req.query.limit)); } catch (e) { next(e); }
+        try { sendSuccess(res, await this.service.getStageDeals(req.params.id, req.user!.tenantId, req.query.offset, req.query.limit, req.query.category)); } catch (e) { next(e); }
     };
 
     getStages = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {

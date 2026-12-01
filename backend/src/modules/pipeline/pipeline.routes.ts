@@ -10,6 +10,7 @@ router.use(authenticate);
 // Board (all stages, their totals and the first page of deals of each)
 router.get("/board", ctrl.getBoard);
 router.get("/stages/:id/deals", ctrl.getStageDeals);
+router.get("/categories", ctrl.getCategories); // ?category= on the routes above filters by client category
 
 // Stages
 router.get("/stages", ctrl.getStages);

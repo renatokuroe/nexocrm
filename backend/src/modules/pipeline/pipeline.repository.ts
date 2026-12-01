@@ -1,6 +1,18 @@
 // Pipeline Repository - Stages and Deals
 
+import { Prisma } from "@prisma/client";
 import { prisma } from "../../prisma/client";
+
+// Pipeline category filter value for deals whose client has no category (or no client)
+export const NO_CATEGORY = "__none__";
+
+function categoryWhere(category?: string): Prisma.DealWhereInput {
+    if (!category) return {};
+    if (category === NO_CATEGORY) {
+        return { OR: [{ clientId: null }, { client: { category: null } }, { client: { category: "" } }] };
+    }
+    return { client: { category } };
+}
 
 const DEAL_INCLUDE = {
     client: { select: { id: true, name: true, company: true, phone: true, category: true } },
@@ -82,18 +94,18 @@ export class PipelineRepository {
      * Board: every stage with its deal count and total value, plus only the first page of deals
      * (most recently changed first). Loading every deal does not scale with thousands of leads.
      */
-    async findBoard(tenantId: string, pageSize: number) {
+    async findBoard(tenantId: string, pageSize: number, category?: string) {
         const stages = await prisma.stage.findMany({ where: { tenantId }, orderBy: { order: "asc" } });
         const stageIds = stages.map((stage) => stage.id);
 
         const [totals, pages] = await Promise.all([
             prisma.deal.groupBy({
                 by: ["stageId"],
-                where: { stageId: { in: stageIds }, user: { tenantId } },
+                where: { stageId: { in: stageIds }, user: { tenantId }, ...categoryWhere(category) },
                 _count: { _all: true },
                 _sum: { value: true },
             }),
-            Promise.all(stageIds.map((stageId) => this.findStageDeals(tenantId, stageId, 0, pageSize))),
+            Promise.all(stageIds.map((stageId) => this.findStageDeals(tenantId, stageId, 0, pageSize, category))),
         ]);
 
         return stages.map((stage, index) => {
@@ -108,14 +120,28 @@ export class PipelineRepository {
     }
 
     /** One page of a stage's deals, most recently changed first (moved cards land on top). */
-    async findStageDeals(tenantId: string, stageId: string, skip: number, take: number) {
+    async findStageDeals(tenantId: string, stageId: string, skip: number, take: number, category?: string) {
         return prisma.deal.findMany({
-            where: { stageId, user: { tenantId } },
+            where: { stageId, user: { tenantId }, ...categoryWhere(category) },
             include: DEAL_INCLUDE,
             orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
             skip,
             take,
         });
+    }
+
+    /** Client categories of the tenant's deals with how many deals each has, most common first. */
+    async findDealCategories(tenantId: string) {
+        const rows = await prisma.$queryRaw<{ category: string | null; total: bigint }[]>(Prisma.sql`
+            SELECT NULLIF(c.category, '') AS category, COUNT(*) AS total
+            FROM deals d
+            JOIN users u ON u.id = d.userId
+            LEFT JOIN clients c ON c.id = d.clientId
+            WHERE u.tenantId = ${tenantId}
+            GROUP BY NULLIF(c.category, '')
+            ORDER BY total DESC
+        `);
+        return rows.map((row) => ({ category: row.category, total: Number(row.total) }));
     }
 
     async findDealById(id: string, tenantId: string) {
