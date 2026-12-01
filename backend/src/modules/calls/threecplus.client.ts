@@ -84,7 +84,26 @@ export async function startThreecplusCall(params: { extension: string; phone: st
     const phone = Number(params.phone.replace(/\D/g, ""));
     if (!extension) throw new BadRequestError("O ramal cadastrado no seu usuário não é um número válido.");
 
-    const result = await request<unknown>("POST", "/click2call", { body: { extension, phone } });
+    // 3C Plus only answers "A ligação falhou. Verifique se o agente está logado corretamente",
+    // so check the agent first to tell the user what is actually wrong.
+    const online = await listThreecplusOnlineAgents().catch(() => null);
+    if (online && !online.some((agent) => agent.extension_number === extension)) {
+        const others = online.map((agent) => agent.name).filter(Boolean);
+        throw new BadRequestError(
+            `Seu ramal ${extension} não está logado na 3C Plus. Entre numa campanha que aceite ligação manual e tente de novo.` +
+            (others.length ? ` Agora está logado: ${others.join(", ")} (o plano da 3C Plus permite só 1 agente logado por vez).` : "")
+        );
+    }
+
+    let result: unknown;
+    try {
+        result = await request<unknown>("POST", "/click2call", { body: { extension, phone } });
+    } catch (error) {
+        if (online && error instanceof AppError && error.statusCode === 400) {
+            throw new BadRequestError(`A 3C Plus recusou a ligação: seu ramal ${extension} está logado, mas precisa estar livre (fora de ligação, pausa ou pós-atendimento) numa campanha que aceite ligação manual.`);
+        }
+        throw error;
+    }
     // The response shape is undocumented; log it so the call id can be used later if useful
     console.log("3C Plus click2call response:", JSON.stringify(result).slice(0, 500));
     return result;
@@ -101,6 +120,12 @@ export async function listThreecplusCalls(startDate: string, endDate: string): P
         if (page >= (result.meta?.pagination?.total_pages ?? 1)) break;
     }
     return calls;
+}
+
+/** Agents currently logged in to a campaign. */
+export async function listThreecplusOnlineAgents() {
+    const result = await request<{ data?: { id: number; name: string; extension_number: number; logged_campaign: number | null }[] }>("GET", "/agents/online");
+    return result.data ?? [];
 }
 
 /** Map of 3C Plus agent id → extension number. */
