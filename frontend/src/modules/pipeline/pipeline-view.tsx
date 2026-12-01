@@ -2,7 +2,7 @@
 
 import { FormEvent, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Calendar, Clipboard, Eye, MessageCircle, Pencil, Plus, Search, Trash2, User } from "lucide-react";
+import { Calendar, Clipboard, Eye, MessageCircle, Pencil, Plus, Search, Tag, Trash2, User } from "lucide-react";
 import { api } from "@/lib/api";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,7 @@ interface BoardDeal {
     description?: string | null;
     stageId: string;
     clientId?: string | null;
-    client?: { id: string; name: string; company?: string; phone?: string } | null;
+    client?: { id: string; name: string; company?: string; phone?: string; category?: string | null } | null;
     labels: DealLabelLink[];
 }
 
@@ -39,7 +39,38 @@ interface BoardStage {
     id: string;
     name: string;
     color: string;
+    // Totals of the whole column; `deals` holds only the pages loaded so far
+    dealCount: number;
+    totalValue: number;
     deals: BoardDeal[];
+}
+
+const BOARD_QUERY_KEY = ["pipeline-board"];
+const STAGE_PAGE_SIZE = 50;
+
+// Moves a deal between columns in the cached board so the card changes column instantly.
+function moveDealInBoard(board: BoardStage[], dealId: string, stageId: string): BoardStage[] {
+    const deal = board.flatMap((stage) => stage.deals).find((item) => item.id === dealId);
+    if (!deal) return board;
+    return board.map((stage) => {
+        if (stage.id === deal.stageId) {
+            return {
+                ...stage,
+                dealCount: stage.dealCount - 1,
+                totalValue: stage.totalValue - deal.value,
+                deals: stage.deals.filter((item) => item.id !== dealId),
+            };
+        }
+        if (stage.id === stageId) {
+            return {
+                ...stage,
+                dealCount: stage.dealCount + 1,
+                totalValue: stage.totalValue + deal.value,
+                deals: [{ ...deal, stageId }, ...stage.deals],
+            };
+        }
+        return stage;
+    });
 }
 
 interface LabelCatalogItem {
@@ -102,7 +133,7 @@ export function PipelineView() {
     });
 
     const boardQuery = useQuery({
-        queryKey: ["pipeline-board"],
+        queryKey: BOARD_QUERY_KEY,
         queryFn: async () => {
             const response = await api.get("/pipeline/board");
             return response.data.data as BoardStage[];
@@ -162,14 +193,46 @@ export function PipelineView() {
         },
     });
 
+    // Optimistic: the card moves at once; on error it goes back. No board reload on success,
+    // so the move costs one small request whatever the number of leads.
     const moveDeal = useMutation({
         mutationFn: async ({ dealId, stageId }: { dealId: string; stageId: string }) => {
             await api.patch(`/pipeline/deals/${dealId}/move`, { stageId });
         },
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ["pipeline-board"] });
+        onMutate: async ({ dealId, stageId }) => {
+            await queryClient.cancelQueries({ queryKey: BOARD_QUERY_KEY });
+            const previous = queryClient.getQueryData<BoardStage[]>(BOARD_QUERY_KEY);
+            if (previous) queryClient.setQueryData(BOARD_QUERY_KEY, moveDealInBoard(previous, dealId, stageId));
+            return { previous };
+        },
+        onError: (error: any, _variables, context) => {
+            if (context?.previous) queryClient.setQueryData(BOARD_QUERY_KEY, context.previous);
+            window.alert(error?.response?.data?.message || "Não foi possível mover a negociação.");
         },
     });
+
+    // "Carregar mais": appends the next page of a column to the cached board
+    const [loadingStageId, setLoadingStageId] = useState("");
+    const loadMoreDeals = async (stage: BoardStage) => {
+        setLoadingStageId(stage.id);
+        try {
+            const response = await api.get(`/pipeline/stages/${stage.id}/deals`, {
+                params: { offset: stage.deals.length, limit: STAGE_PAGE_SIZE },
+            });
+            const page = (response.data?.data ?? []) as BoardDeal[];
+            queryClient.setQueryData<BoardStage[]>(BOARD_QUERY_KEY, (board) =>
+                board?.map((item) => {
+                    if (item.id !== stage.id) return item;
+                    const known = new Set(item.deals.map((deal) => deal.id));
+                    return { ...item, deals: [...item.deals, ...page.filter((deal) => !known.has(deal.id))] };
+                })
+            );
+        } catch {
+            window.alert("Não foi possível carregar mais negociações.");
+        } finally {
+            setLoadingStageId("");
+        }
+    };
 
     const createDeal = useMutation({
         mutationFn: async () => {
@@ -390,7 +453,6 @@ export function PipelineView() {
                     <div className="max-h-[calc(100vh-270px)] w-full overflow-auto pb-4">
                         <div className="flex min-w-max gap-4">
                         {(boardQuery.data ?? []).map((stage) => {
-                    const stageTotal = stage.deals.reduce((sum, deal) => sum + deal.value, 0);
                     return (
                         <div
                             key={stage.id}
@@ -404,9 +466,12 @@ export function PipelineView() {
                             className="flex min-h-[560px] w-[280px] shrink-0 flex-col rounded-2xl border border-slate-200 bg-white/70 p-3"
                         >
                             <div className="sticky top-0 z-10 -mx-3 -mt-3 mb-3 flex items-center justify-between rounded-t-2xl bg-white/95 px-3 pb-3 pt-3 backdrop-blur">
-                                <p className="font-extrabold text-slate-800">{stage.name}</p>
+                                <p className="font-extrabold text-slate-800">
+                                    {stage.name}
+                                    <span className="ml-1.5 text-sm font-semibold text-slate-400">{stage.dealCount.toLocaleString("pt-BR")}</span>
+                                </p>
                                 <span className="text-sm font-bold" style={{ color: stage.color }}>
-                                    R$ {stageTotal.toLocaleString("pt-BR")}
+                                    R$ {stage.totalValue.toLocaleString("pt-BR")}
                                 </span>
                             </div>
 
@@ -439,11 +504,23 @@ export function PipelineView() {
                                                 </div>
                                             ) : null}
 
-                                            <p className="text-lg font-extrabold text-slate-800">{deal.title}</p>
-                                            <div className="mt-2 flex items-center gap-2 text-sm text-slate-500">
-                                                <User className="h-4 w-4" />
-                                                {deal.client?.name || "Sem cliente"}
-                                            </div>
+                                            {/* Client name on top; the deal title only when it says something else */}
+                                            <p className="text-lg font-extrabold text-slate-800">{deal.client?.name || deal.title}</p>
+                                            {deal.client?.category ? (
+                                                <div className="mt-1 flex items-center gap-2 text-sm text-slate-500">
+                                                    <Tag className="h-4 w-4 shrink-0" />
+                                                    {deal.client.category}
+                                                </div>
+                                            ) : null}
+                                            {deal.client && deal.title.trim() !== deal.client.name.trim() ? (
+                                                <p className="mt-1 text-sm font-semibold text-slate-600">{deal.title}</p>
+                                            ) : null}
+                                            {!deal.client ? (
+                                                <div className="mt-1 flex items-center gap-2 text-sm text-slate-400">
+                                                    <User className="h-4 w-4" />
+                                                    Sem cliente
+                                                </div>
+                                            ) : null}
                                             <p className="mt-2 text-lg font-black text-emerald-600">
                                                 R$ {deal.value.toLocaleString("pt-BR")}
                                             </p>
@@ -474,6 +551,18 @@ export function PipelineView() {
                                         </CardContent>
                                     </Card>
                                 ))}
+                                {stage.deals.length < stage.dealCount ? (
+                                    <button
+                                        type="button"
+                                        className="w-full rounded-xl border border-dashed border-slate-300 py-2 text-sm font-semibold text-slate-500 transition hover:bg-slate-50 disabled:opacity-50"
+                                        disabled={loadingStageId === stage.id}
+                                        onClick={() => loadMoreDeals(stage)}
+                                    >
+                                        {loadingStageId === stage.id
+                                            ? "Carregando..."
+                                            : `Carregar mais (${(stage.dealCount - stage.deals.length).toLocaleString("pt-BR")} restantes)`}
+                                    </button>
+                                ) : null}
                             </div>
                         </div>
                     );

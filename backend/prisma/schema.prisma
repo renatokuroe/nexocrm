@@ -232,6 +232,7 @@ model Deal {
   calls    Call[]
 
   @@index([stageId])
+  @@index([stageId, updatedAt]) // Board columns: most recently changed first, paginated
   @@index([userId])
   @@map("deals")
 }

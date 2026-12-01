@@ -7,8 +7,9 @@ const router = Router();
 const ctrl = new PipelineController();
 router.use(authenticate);
 
-// Board (all stages + their deals)
+// Board (all stages, their totals and the first page of deals of each)
 router.get("/board", ctrl.getBoard);
+router.get("/stages/:id/deals", ctrl.getStageDeals);
 
 // Stages
 router.get("/stages", ctrl.getStages);

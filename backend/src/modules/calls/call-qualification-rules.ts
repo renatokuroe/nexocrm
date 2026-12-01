@@ -11,8 +11,12 @@ export const qualificationStageRules: Record<string, string> = {
     // "Sem interesse", "Telefone incorreto / Engano" and "Falecido" are only recorded on the call
 };
 
+// Clicking "Ligar" (once the provider accepts the call) moves the deal out of the first stage.
+// Asked by the user on 2026-12-01. Also name-based.
+export const callStartStageRule = { from: "Prospecção", to: "Tentativa de conexão" };
+
 function normalize(name: string) {
-    return name.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+    return name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 const normalizedRules = new Map(Object.entries(qualificationStageRules).map(([qualification, stage]) => [normalize(qualification), stage]));

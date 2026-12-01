@@ -3,7 +3,7 @@
 import { prisma } from "../../prisma/client";
 
 const DEAL_INCLUDE = {
-    client: { select: { id: true, name: true, company: true, phone: true } },
+    client: { select: { id: true, name: true, company: true, phone: true, category: true } },
     stage: { select: { id: true, name: true, color: true } },
     labels: {
         include: {
@@ -79,22 +79,43 @@ export class PipelineRepository {
     // ── Deals ─────────────────────────────────────────────────────────────
 
     /**
-     * Returns all deals grouped by their stage.
-     * Includes related client and stage info.
+     * Board: every stage with its deal count and total value, plus only the first page of deals
+     * (most recently changed first). Loading every deal does not scale with thousands of leads.
      */
-    async findAllDeals(tenantId: string) {
-        const stages = await prisma.stage.findMany({
-            where: { tenantId },
-            orderBy: { order: "asc" },
-            include: {
-                deals: {
-                    where: { user: { tenantId } },
-                    include: DEAL_INCLUDE,
-                    orderBy: { createdAt: "asc" },
-                },
-            },
+    async findBoard(tenantId: string, pageSize: number) {
+        const stages = await prisma.stage.findMany({ where: { tenantId }, orderBy: { order: "asc" } });
+        const stageIds = stages.map((stage) => stage.id);
+
+        const [totals, pages] = await Promise.all([
+            prisma.deal.groupBy({
+                by: ["stageId"],
+                where: { stageId: { in: stageIds }, user: { tenantId } },
+                _count: { _all: true },
+                _sum: { value: true },
+            }),
+            Promise.all(stageIds.map((stageId) => this.findStageDeals(tenantId, stageId, 0, pageSize))),
+        ]);
+
+        return stages.map((stage, index) => {
+            const total = totals.find((item) => item.stageId === stage.id);
+            return {
+                ...stage,
+                dealCount: total?._count._all ?? 0,
+                totalValue: total?._sum.value ?? 0,
+                deals: pages[index],
+            };
         });
-        return stages;
+    }
+
+    /** One page of a stage's deals, most recently changed first (moved cards land on top). */
+    async findStageDeals(tenantId: string, stageId: string, skip: number, take: number) {
+        return prisma.deal.findMany({
+            where: { stageId, user: { tenantId } },
+            include: DEAL_INCLUDE,
+            orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+            skip,
+            take,
+        });
     }
 
     async findDealById(id: string, tenantId: string) {

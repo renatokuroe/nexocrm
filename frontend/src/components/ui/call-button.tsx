@@ -32,6 +32,8 @@ export function CallButton({ clientId, phone, dealId, className }: CallButtonPro
         onSuccess: () => {
             setRinging(true);
             queryClient.invalidateQueries({ queryKey: ["calls", clientId] });
+            // Starting a call moves the deal out of "Prospecção" (backend callStartStageRule)
+            queryClient.invalidateQueries({ queryKey: ["pipeline-board"] });
         },
         onError: (error: any) => {
             window.alert(error?.response?.data?.message || "Não foi possível iniciar a ligação.");

@@ -2,6 +2,7 @@ import { BadRequestError, NotFoundError } from "../../utils/errors";
 import { startApi4comCall } from "./api4com.client";
 import { fetchThreecplusRecording, isThreecplusEnabled, startThreecplusCall } from "./threecplus.client";
 import { CallsRepository, type CallStatus } from "./calls.repository";
+import { callStartStageRule } from "./call-qualification-rules";
 
 // Subset of the API4Com "channel-hangup" webhook we rely on
 export interface Api4comHangupEvent {
@@ -62,15 +63,14 @@ export class CallsService {
             if (useThreecplus) {
                 // Status, duration, recording and qualification arrive later through threecplus.sync.ts
                 await startThreecplusCall({ extension, phone });
-                return call;
+            } else {
+                const api4comId = await startApi4comCall({
+                    extension,
+                    called: phone,
+                    metadata: { callId: call.id, clientId: client.id, userId },
+                });
+                await this.repository.update(call.id, { api4comId });
             }
-
-            const api4comId = await startApi4comCall({
-                extension,
-                called: phone,
-                metadata: { callId: call.id, clientId: client.id, userId },
-            });
-            return this.repository.update(call.id, { api4comId });
         } catch (error) {
             await this.repository.update(call.id, {
                 status: "FAILED",
@@ -79,6 +79,25 @@ export class CallsService {
             });
             throw error;
         }
+
+        // The provider accepted the call: a failure here must not look like a failed call
+        try {
+            return await this.advanceDealOnCallStart(call.id, tenantId, client.id, dealId);
+        } catch (error) {
+            console.error("Failed to move deal after starting a call:", error);
+            return call;
+        }
+    }
+
+    /** Moves the call's deal from "Prospecção" to "Tentativa de conexão" (see callStartStageRule). */
+    private async advanceDealOnCallStart(callId: string, tenantId: string, clientId: string, dealId: string | null) {
+        const deal = await this.repository.findDealWithStage(tenantId, clientId, dealId);
+        if (deal && deal.stage.name === callStartStageRule.from) {
+            const target = await this.repository.findStageByName(tenantId, callStartStageRule.to);
+            if (target) await this.repository.moveDeal(deal.id, target.id);
+        }
+        const linkedDealId = deal?.id ?? dealId;
+        return this.repository.update(callId, linkedDealId ? { deal: { connect: { id: linkedDealId } } } : {});
     }
 
     /** Recording of a 3C Plus call, downloaded with the server token (never exposed to the browser). */

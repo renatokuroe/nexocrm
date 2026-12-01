@@ -18,6 +18,21 @@ export class CallsRepository {
         return prisma.deal.findFirst({ where: { id: dealId, user: { tenantId } }, select: { id: true } });
     }
 
+    /** The deal a call is about: the given one, or else the client's most recently updated deal. */
+    async findDealWithStage(tenantId: string, clientId: string, dealId: string | null) {
+        return dealId
+            ? prisma.deal.findFirst({ where: { id: dealId, user: { tenantId } }, include: { stage: true } })
+            : prisma.deal.findFirst({ where: { clientId, user: { tenantId } }, orderBy: { updatedAt: "desc" }, include: { stage: true } });
+    }
+
+    async findStageByName(tenantId: string, name: string) {
+        return prisma.stage.findFirst({ where: { tenantId, name } });
+    }
+
+    async moveDeal(dealId: string, stageId: string) {
+        return prisma.deal.update({ where: { id: dealId }, data: { stageId } });
+    }
+
     async findById(id: string) {
         return prisma.call.findUnique({ where: { id } });
     }

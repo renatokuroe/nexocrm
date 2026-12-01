@@ -8,11 +8,22 @@ import type {
     UpdateDealDto,
 } from "./pipeline.types";
 
+// Deals per column on the board; more are loaded on demand ("Carregar mais")
+const BOARD_PAGE_SIZE = 50;
+
 export class PipelineService {
     private repository = new PipelineRepository();
 
     async getBoard(tenantId: string) {
-        return this.repository.findAllDeals(tenantId);
+        return this.repository.findBoard(tenantId, BOARD_PAGE_SIZE);
+    }
+
+    async getStageDeals(stageId: string, tenantId: string, offset: unknown, limit: unknown) {
+        const stage = await this.repository.findStageById(stageId, tenantId);
+        if (!stage) throw new NotFoundError("Stage not found");
+        const skip = Math.max(0, parseInt(String(offset ?? "0"), 10) || 0);
+        const take = Math.min(100, Math.max(1, parseInt(String(limit ?? BOARD_PAGE_SIZE), 10) || BOARD_PAGE_SIZE));
+        return this.repository.findStageDeals(tenantId, stageId, skip, take);
     }
 
     async getStages(tenantId: string) {
